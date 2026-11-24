@@ -1,0 +1,14 @@
+
+
+
+fastapi
+uvicorn[standard]
+google-api-python-client
+google-auth
+google-auth-oauthlib
+google-auth-httplib2
+python-dotenv
+apscheduler
+pydantic
+email-validator
+google-genai
