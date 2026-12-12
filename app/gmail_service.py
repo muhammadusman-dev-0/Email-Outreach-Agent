@@ -1,4 +1,3 @@
-
 import base64
 import re
 from email.message import EmailMessage
@@ -26,10 +25,7 @@ def get_gmail_service():
 
     if creds.expired and creds.refresh_token:
         creds.refresh(Request())
-        TOKEN_FILE.write_text(
-            creds.to_json(),
-            encoding="utf-8"
-        )
+        TOKEN_FILE.write_text(creds.to_json(), encoding="utf-8")
 
     if not creds.valid:
         raise RuntimeError(
@@ -43,16 +39,12 @@ def _decode_data(data: str) -> str:
     if not data:
         return ""
 
-    decoded = base64.urlsafe_b64decode(
-        data.encode("utf-8") + b"==="
-    )
-
+    decoded = base64.urlsafe_b64decode(data.encode("utf-8") + b"===")
     return decoded.decode("utf-8", errors="replace")
 
 
 def _extract_body(payload: dict) -> str:
     """Prefer text/plain; fall back to a basic HTML-to-text conversion."""
-
     plain_parts, html_parts = [], []
 
     def walk(part):
@@ -61,10 +53,8 @@ def _extract_body(payload: dict) -> str:
 
         if body_data:
             content = _decode_data(body_data)
-
             if mime == "text/plain":
                 plain_parts.append(content)
-
             elif mime == "text/html":
                 html_parts.append(content)
 
@@ -78,24 +68,9 @@ def _extract_body(payload: dict) -> str:
 
     if html_parts:
         html = "\n".join(html_parts)
-
-        html = re.sub(
-            r"(?is)<(script|style).*?>.*?</\1>",
-            " ",
-            html
-        )
-
-        html = re.sub(
-            r"(?i)<br\s*/?>|</p>|</div>|</li>",
-            "\n",
-            html
-        )
-
-        return re.sub(
-            r"<[^>]+>",
-            " ",
-            html
-        ).replace("&nbsp;", " ").strip()
+        html = re.sub(r"(?is)<(script|style).*?>.*?</\\1>", " ", html)
+        html = re.sub(r"(?i)<br\\s*/?>|</p>|</div>|</li>", "\n", html)
+        return re.sub(r"<[^>]+>", " ", html).replace("&nbsp;", " ").strip()
 
     return ""
 
@@ -108,7 +83,6 @@ def _message_to_dict(service, message_id: str) -> dict:
     ).execute()
 
     payload = msg.get("payload", {})
-
     headers = {
         h["name"].lower(): h["value"]
         for h in payload.get("headers", [])
@@ -129,51 +103,98 @@ def _message_to_dict(service, message_id: str) -> dict:
 
 def list_recent_emails(max_results: int = 10):
     service = get_gmail_service()
-
     result = service.users().messages().list(
         userId="me",
         maxResults=max_results,
         q="in:inbox"
     ).execute()
 
-    output = []
-
-    for item in result.get("messages", []):
-        output.append(
-            _message_to_dict(service, item["id"])
-        )
-
-    return output
+    return [
+        _message_to_dict(service, item["id"])
+        for item in result.get("messages", [])
+    ]
 
 
 def get_email(email_id: str):
     service = get_gmail_service()
-
-    return _message_to_dict(
-        service,
-        email_id
-    )
+    return _message_to_dict(service, email_id)
 
 
-def send_email(to: str, subject: str, body: str):
-    service = get_gmail_service()
-
+def _encode_email(to: str, subject: str, body: str) -> str:
     message = EmailMessage()
     message["To"] = to
     message["Subject"] = subject
     message.set_content(body)
 
-    encoded = base64.urlsafe_b64encode(
+    return base64.urlsafe_b64encode(
         message.as_bytes()
     ).decode("utf-8")
 
-    sent = service.users().messages().send(
+
+def create_gmail_draft(to: str, subject: str, body: str) -> dict:
+    """Create an actual unsent draft in the connected Gmail account."""
+    if not to or "@" not in to:
+        raise ValueError("A valid recipient email is required.")
+    if not subject.strip() or not body.strip():
+        raise ValueError("Subject and body are required.")
+
+    service = get_gmail_service()
+    result = service.users().drafts().create(
         userId="me",
-        body={"raw": encoded}
+        body={
+            "message": {
+                "raw": _encode_email(to, subject, body)
+            }
+        }
     ).execute()
 
+    gmail_draft_id = result.get("id")
+    if not gmail_draft_id:
+        raise RuntimeError("Gmail did not return a draft ID.")
+
     return {
-        "id": sent.get("id"),
+        "gmail_draft_id": gmail_draft_id,
+        "gmail_message_id": (result.get("message") or {}).get("id"),
+        "status": "draft_created"
+    }
+
+
+def send_gmail_draft(gmail_draft_id: str) -> dict:
+    """Send an existing Gmail draft. Call only after explicit approval."""
+    if not gmail_draft_id:
+        raise ValueError("Gmail draft ID is required.")
+
+    service = get_gmail_service()
+    result = service.users().drafts().send(
+        userId="me",
+        body={"id": gmail_draft_id}
+    ).execute()
+
+    message_id = result.get("id")
+    if not message_id:
+        raise RuntimeError("Gmail did not confirm sending the draft.")
+
+    return {
+        "id": message_id,
+        "thread_id": result.get("threadId", ""),
+        "status": "sent"
+    }
+
+
+def send_email(to: str, subject: str, body: str):
+    """Send a new email directly; tools must protect this with approval."""
+    service = get_gmail_service()
+    sent = service.users().messages().send(
+        userId="me",
+        body={"raw": _encode_email(to, subject, body)}
+    ).execute()
+
+    message_id = sent.get("id")
+    if not message_id:
+        raise RuntimeError("Gmail did not confirm email delivery.")
+
+    return {
+        "id": message_id,
         "to": to,
         "subject": subject,
         "status": "sent"
@@ -182,12 +203,10 @@ def send_email(to: str, subject: str, body: str):
 
 def trash_email(email_id: str):
     """Move an approved email to Gmail Trash."""
-
     if not email_id:
         raise ValueError("Email ID is required.")
 
     service = get_gmail_service()
-
     result = service.users().messages().trash(
         userId="me",
         id=email_id
@@ -197,4 +216,3 @@ def trash_email(email_id: str):
         "id": result.get("id"),
         "status": "moved_to_trash"
     }
-

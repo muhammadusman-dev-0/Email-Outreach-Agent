@@ -1,6 +1,8 @@
 
 
 
+
+import json
 import chainlit as cl
 
 from app.database import (
@@ -24,7 +26,8 @@ from app.database import (
 from app.gmail_service import (
     list_recent_emails,
     get_email,
-    send_email,
+    create_gmail_draft,
+    send_gmail_draft,
     trash_email,
 )
 
@@ -37,46 +40,108 @@ from app.ai_service import generate_outreach
 from app.scheduler import start_scheduler
 from app.inbox_cleaner import scan_inbox_for_cleanup
 from app.duplicate_detector import get_pending_duplicate_groups
+from app.agent import run_agent
 
 
 # ==========================================
 # START APPLICATION
 # ==========================================
 
+
 @cl.on_chat_start
 async def start():
     init_db()
     start_scheduler()
+    cl.user_session.set("agent_history", [])
+    cl.user_session.set("agent_conversation_active", False)
 
     await cl.Message(
         content=(
-            "# Personal Email & Reminder Agent\n\n"
-            "Assalam-o-Alaikum! Your assistant is ready.\n\n"
-            "I can manage your tasks, reminders, Gmail emails, "
-            "AI-powered outreach and inbox cleanup.\n\n"
-            "## Add tasks\n"
-            "Simply tell me what you need to do.\n\n"
-            "Example: Kal 3 baje Vijay Bhai ko email karni hai.\n\n"
-            "## Commands\n"
-            "- `/tasks` - View pending tasks\n"
-            "- `/complete 1` - Complete a task\n"
-            "- `/emails` - View recent Gmail emails\n"
-            "- `/email-task EMAIL_ID` - Find tasks in an email\n"
-            "- `/email-reviews` - Review automatically detected tasks\n"
-            "- `/draft` - Generate outreach email\n"
-            "- `/drafts` - View outreach drafts\n"
-            "- `/send ID` - Review and approve an email\n"
-            "- `/cleanup` - Scan inbox for unnecessary emails\n"
-            "- `/cleanup-review` - Review cleanup suggestions\n"
-            "- `/cleanup-stats` - View cleanup statistics\n"
-            "- `/cleanup-duplicates` - Find repeated cleanup suggestions\n"
-            "- `/cancel` - Cancel current operation\n"
-            "- `/help` - Show commands\n\n"
-            "Daily agenda: 8 AM Pakistan time.\n"
-            "Inbox monitoring: Every 5 minutes.\n"
-            "Inbox cleanup: Manual scan with your approval."
+            "# 🚀 MailPilot AI\n\n"
+            "### Your Intelligent Email Outreach & Management Assistant\n\n"
+            "Assalam-o-Alaikum! Welcome to MailPilot AI.\n\n"
+            "I help you manage your Gmail workflow, create "
+            "professional outreach emails, organize tasks "
+            "and keep your inbox clean.\n\n"
+            "---\n\n"
+            "## ✨ What I Can Do\n\n"
+            "- **Email Outreach:** Generate personalized professional emails.\n"
+            "- **Gmail Management:** Read and organize your emails.\n"
+            "- **Draft Management:** Review and manage saved drafts.\n"
+            "- **Human Approval:** Review emails before sending.\n"
+            "- **Task Management:** Create tasks and reminders.\n"
+            "- **Inbox Cleanup:** Identify unnecessary and duplicate emails.\n\n"
+            "---\n\n"
+            "## 📌 Quick Commands\n\n"
+            "| Command | Description |\n"
+            "|---|---|\n"
+            "| `/draft` | Create an outreach email |\n"
+            "| `/drafts` | View saved drafts |\n"
+            "| `/emails` | View recent Gmail emails |\n"
+            "| `/tasks` | View pending tasks |\n"
+            "| `/cleanup` | Scan your inbox |\n"
+            "| `/cleanup-review` | Review cleanup suggestions |\n"
+            "| `/help` | View all commands |\n\n"
+            "---\n\n"
+            "**Powered by Google Gemini, OpenAI Agents SDK & Chainlit.**\n\n"
+            "Your emails. Your approval. Your control."
         )
     ).send()
+
+
+# ==========================================
+# AGENT CONVERSATION HELPERS
+# ==========================================
+
+def is_outreach_request(user_text: str) -> bool:
+    """Detect email-draft requests before task/reminder extraction."""
+    text = user_text.lower()
+    keywords = (
+    "email draft", "draft email", "outreach email",
+    "generate an email", "generate email",
+    "write an email", "write email",
+    "application email", "internship application",
+    "apply for", "recipient:", "subject:",
+    "approve draft", "i approve",
+    "send existing gmail draft",
+    "send the exact existing",
+)
+    return any(keyword in text for keyword in keywords)
+
+
+async def run_agent_with_history(user_text: str):
+    """Pass recent conversation context to the Agent on every turn."""
+    history = cl.user_session.get("agent_history") or []
+    previous = [
+        f"{item.get('role', 'User')}: {item.get('content', '')}"
+        for item in history[-12:]
+    ]
+    previous.append(f"User: {user_text}")
+
+    agent_input = (
+        "Conversation context (use previously supplied details; do not ask "
+        "for them again):\n\n" + "\n".join(previous)
+    )
+
+    response = await run_agent(
+        agent_input,
+        approval_handler=chainlit_approval_handler,
+    )
+    response_text = str(response)
+
+    history.extend([
+        {"role": "User", "content": user_text},
+        {"role": "Assistant", "content": response_text},
+    ])
+    cl.user_session.set("agent_history", history[-16:])
+
+    lowered = response_text.lower()
+    if "gmail draft id" in lowered and "draft" in lowered:
+        cl.user_session.set("agent_conversation_active", False)
+    else:
+        cl.user_session.set("agent_conversation_active", True)
+
+    return response_text
 
 
 # ==========================================
@@ -176,21 +241,39 @@ async def handle_outreach_input(user_text):
                 "Gemini returned an empty email. Please try again."
             )
 
-        draft_id = create_draft(
-            recipient_email=data["recipient_email"],
-            recipient_name=data["recipient_name"],
-            company=data["company"],
-            subject=subject,
-            body=body,
-            context=data["context"],
+        # Create the actual Gmail draft first. This does NOT send the email.
+        gmail_result = create_gmail_draft(
+            data["recipient_email"],
+            subject,
+            body,
         )
+        gmail_draft_id = gmail_result.get("gmail_draft_id")
+        if not gmail_draft_id:
+            raise RuntimeError("Gmail did not return a Draft ID. No MailPilot draft was saved.")
+
+        try:
+            draft_id = create_draft(
+                recipient_email=data["recipient_email"],
+                recipient_name=data["recipient_name"],
+                company=data["company"],
+                subject=subject,
+                body=body,
+                context=data["context"],
+                gmail_draft_id=gmail_draft_id,
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                "Gmail draft was created but MailPilot could not save its record. "
+                f"Gmail Draft ID: {gmail_draft_id}. Check Gmail Drafts before retrying."
+            ) from exc
 
         cl.user_session.set("outreach_flow", None)
 
         await cl.Message(
             content=(
                 "# Outreach Draft Generated!\n\n"
-                f"**Draft ID:** {draft_id}\n\n"
+                f"**MailPilot Draft ID:** {draft_id}\n\n"
+                f"**Gmail Draft ID:** `{gmail_draft_id}`\n\n"
                 f"**To:** {data['recipient_email']}\n\n"
                 f"**Company:** {data['company'] or 'Not provided'}\n\n"
                 f"**Subject:** {subject}\n\n"
@@ -216,6 +299,61 @@ async def handle_outreach_input(user_text):
 
 
 # ==========================================
+# AGENT TOOL HUMAN APPROVAL
+# ==========================================
+
+async def chainlit_approval_handler(interruption):
+    """Ask the user before an Agents SDK tool marked needs_approval runs."""
+
+    tool_name = getattr(interruption, "tool_name", None) or "Sensitive action"
+    tool_arguments = getattr(interruption, "arguments", None) or "{}"
+
+    try:
+        parsed_arguments = (
+            json.loads(tool_arguments)
+            if isinstance(tool_arguments, str)
+            else tool_arguments
+        )
+        formatted_arguments = json.dumps(
+            parsed_arguments,
+            indent=2,
+            ensure_ascii=False,
+            default=str,
+        )
+    except (TypeError, ValueError):
+        formatted_arguments = str(tool_arguments)
+
+    approval = await cl.AskActionMessage(
+        content=(
+            "## Human approval required\n\n"
+            f"**Action:** `{tool_name}`\n\n"
+            "**Requested details:**\n"
+            f"```json\n{formatted_arguments}\n```\n\n"
+            "This action will only run if you approve it."
+        ),
+        actions=[
+            cl.Action(
+                name="approve_agent_tool",
+                label="Approve action",
+                payload={"approved": True},
+            ),
+            cl.Action(
+                name="reject_agent_tool",
+                label="Reject action",
+                payload={"approved": False},
+            ),
+        ],
+        timeout=120,
+        raise_on_timeout=False,
+    ).send()
+
+    return bool(
+        approval
+        and approval.get("payload", {}).get("approved") is True
+    )
+
+
+# ==========================================
 # MAIN MESSAGE HANDLER
 # ==========================================
 
@@ -230,6 +368,8 @@ async def handle_message(message: cl.Message):
         if user_text.lower() == "/cancel":
 
             cl.user_session.set("outreach_flow", None)
+            cl.user_session.set("agent_conversation_active", False)
+            cl.user_session.set("agent_history", [])
 
             await cl.Message(
                 content="Current operation cancelled."
@@ -487,19 +627,16 @@ async def handle_message(message: cl.Message):
         # ======================================
 
         if user_text.lower() == "/draft":
-
-            cl.user_session.set(
-                "outreach_flow",
-                {
-                    "step": "recipient_name",
-                    "data": {},
-                },
-            )
+            cl.user_session.set("outreach_flow", None)
+            cl.user_session.set("agent_conversation_active", True)
+            cl.user_session.set("agent_history", [])
 
             await cl.Message(
                 content=(
-                    "## Create Outreach Email\n\n"
-                    "First, enter recipient's name:"
+                    "## Create Outreach Email\\n\\n"
+                    "Tell me the recipient, company, and purpose. "
+                    "I will use the details you provide and save an "
+                    "unsent Gmail draft."
                 )
             ).send()
 
@@ -618,6 +755,7 @@ async def handle_message(message: cl.Message):
                     f"**Recipient:** {draft['recipient_name']}\n\n"
                     f"**Email:** {draft['recipient_email']}\n\n"
                     f"**Subject:** {draft['subject']}\n\n"
+                    f"**Gmail Draft ID:** {draft.get('gmail_draft_id') or 'Legacy local draft'}\n\n"
                     f"**Status:** {draft['status']}\n\n"
                     "---\n\n"
                 )
@@ -874,6 +1012,19 @@ async def handle_message(message: cl.Message):
         # NORMAL LANGUAGE TASK CREATION
         # ======================================
 
+        # Route outreach and ongoing agent conversations BEFORE task extraction.
+        # This prevents email requests being mistaken for scheduled reminders.
+        agent_active = cl.user_session.get("agent_conversation_active", False)
+
+        if is_outreach_request(user_text) or agent_active:
+            await cl.Message(
+                content="MailPilot AI is preparing your email request..."
+            ).send()
+
+            response = await run_agent_with_history(user_text)
+            await cl.Message(content=response).send()
+            return
+
         await cl.Message(
             content="I'm understanding your task..."
         ).send()
@@ -881,14 +1032,12 @@ async def handle_message(message: cl.Message):
         task = extract_task(user_text)
 
         if not task.get("is_task"):
-
             await cl.Message(
-                content=(
-                    "I couldn't identify a task. "
-                    "Please tell me what you need to do."
-                )
+                content="MailPilot AI is thinking..."
             ).send()
 
+            response = await run_agent_with_history(user_text)
+            await cl.Message(content=response).send()
             return
 
         if not task.get("due_at"):
@@ -1331,12 +1480,18 @@ async def send_outreach_draft(action):
 
             return
 
-        result = send_email(
-            to=draft["recipient_email"],
-            subject=draft["subject"],
-            body=draft["body"],
-        )
+        gmail_draft_id = draft.get("gmail_draft_id")
+        if not gmail_draft_id:
+            await cl.Message(
+                content=(
+                    "This is an older MailPilot-only draft and has no Gmail Draft ID.\n\n"
+                    "It was NOT sent. Please create a new draft using `/draft`."
+                )
+            ).send()
+            return
 
+        # Send the exact draft already present in Gmail; never create a second message.
+        result = send_gmail_draft(gmail_draft_id)
         gmail_message_id = result.get("id")
 
         if not gmail_message_id:
@@ -1366,7 +1521,8 @@ async def send_outreach_draft(action):
         await cl.Message(
             content=(
                 "# Outreach Email Sent Successfully!\n\n"
-                f"**Draft ID:** {draft_id}\n\n"
+                f"**MailPilot Draft ID:** {draft_id}\n\n"
+                f"**Gmail Draft ID:** `{gmail_draft_id}`\n\n"
                 f"**To:** {draft['recipient_email']}\n\n"
                 f"**Subject:** {draft['subject']}\n\n"
                 f"**Gmail Message ID:** `{gmail_message_id}`\n\n"
@@ -1395,3 +1551,4 @@ async def keep_outreach_draft(action):
             "using `/drafts` and `/send ID`."
         )
     ).send()
+

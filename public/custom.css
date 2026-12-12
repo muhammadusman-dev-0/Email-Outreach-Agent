@@ -1,0 +1,60 @@
+
+/* MailPilot AI - Custom Interface */
+
+:root {
+    --mailpilot-primary: #2563eb;
+    --mailpilot-accent: #14b8a6;
+    --mailpilot-bg: #f8fafc;
+}
+
+/* App background */
+body {
+    background: var(--mailpilot-bg);
+}
+
+/* Main chat area */
+.chat-container {
+    max-width: 1100px;
+}
+
+/* User messages */
+.message.user .message-content {
+    border-radius: 16px;
+}
+
+/* Assistant messages */
+.message.assistant .message-content {
+    border-radius: 16px;
+}
+
+/* Buttons */
+button {
+    border-radius: 10px !important;
+    transition: all 0.2s ease;
+}
+
+button:hover {
+    transform: translateY(-1px);
+}
+
+/* Input area */
+textarea {
+    border-radius: 14px !important;
+}
+
+/* Sidebar */
+#sidebar {
+    border-right: 1px solid #e2e8f0;
+}
+
+/* Scrollbar */
+::-webkit-scrollbar {
+    width: 6px;
+}
+
+::-webkit-scrollbar-thumb {
+    background: #cbd5e1;
+    border-radius: 10px;
+}
+
+

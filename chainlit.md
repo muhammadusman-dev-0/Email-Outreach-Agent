@@ -1,14 +1,29 @@
-# Welcome to Chainlit! 🚀🤖
 
-Hi there, Developer! 👋 We're excited to have you on board. Chainlit is a powerful tool designed to help you prototype, debug and share applications built on top of LLMs.
 
-## Useful Links 🔗
+# MailPilot AI
 
-- **Documentation:** Get started with our comprehensive [Chainlit Documentation](https://docs.chainlit.io) 📚
-- **Discord Community:** Join our friendly [Chainlit Discord](https://discord.gg/k73SQ3FyUh) to ask questions, share your projects, and connect with other developers! 💬
+Your intelligent email outreach and inbox management workspace.
 
-We can't wait to see what you create with Chainlit! Happy coding! 💻😊
+Connect with your Gmail workflow using AI-powered assistance.
 
-## Welcome screen
+### What you can do
 
-To modify the welcome screen, edit the `chainlit.md` file at the root of your project. If you do not want a welcome screen, just leave this file empty.
+- **AI Email Outreach** — Generate personalized professional emails.
+- **Gmail Management** — Read and organize your inbox.
+- **Draft Management** — Review and manage saved drafts.
+- **Human Approval** — Approve before sending or moving emails to Trash.
+- **Task & Reminders** — Create tasks and manage deadlines.
+- **Inbox Cleanup** — Identify unnecessary and duplicate emails.
+
+### Get started
+
+Try one of these commands:
+
+- `/draft` — Create an outreach email.
+- `/emails` — View recent emails.
+- `/drafts` — View saved drafts.
+- `/tasks` — View pending tasks.
+- `/cleanup` — Scan your inbox.
+- `/help` — View all commands.
+
+**Powered by Google Gemini + OpenAI Agents SDK + Chainlit.**

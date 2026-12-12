@@ -40,6 +40,7 @@ def init_db():
                 body TEXT NOT NULL,
                 context TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'pending_review',
+                gmail_draft_id TEXT,
                 gmail_message_id TEXT,
                 created_at TEXT NOT NULL,
                 sent_at TEXT
@@ -86,6 +87,16 @@ def init_db():
                 created_at TEXT NOT NULL
             )
         """)
+
+        # Safe migration: add Gmail draft ID to existing databases.
+        draft_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(outreach_drafts)").fetchall()
+        }
+        if "gmail_draft_id" not in draft_columns:
+            conn.execute(
+                "ALTER TABLE outreach_drafts ADD COLUMN gmail_draft_id TEXT"
+            )
 
         conn.commit()
 
@@ -163,7 +174,8 @@ def create_draft(
     company,
     subject,
     body,
-    context
+    context,
+    gmail_draft_id=None
 ):
     with connect() as conn:
         cur = conn.execute(
@@ -177,9 +189,10 @@ def create_draft(
                 body,
                 context,
                 status,
+                gmail_draft_id,
                 created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, 'pending_review', ?)
+            VALUES (?, ?, ?, ?, ?, ?, 'pending_review', ?, ?)
             """,
             (
                 recipient_email,
@@ -188,6 +201,7 @@ def create_draft(
                 subject,
                 body,
                 context,
+                gmail_draft_id,
                 datetime.now().isoformat(timespec="seconds")
             )
         )
@@ -483,4 +497,3 @@ def get_cleanup_statistics():
                 stats["failed"] = total
 
         return stats
-
